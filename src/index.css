@@ -1,0 +1,208 @@
+@import "tailwindcss";
+
+/* Console UI palette (Element-style): primary #409eff, warning #e6a23c, danger #f56c6c, success #67c23a. */
+@theme {
+  --font-sans: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+
+  --color-blue-50: #ecf5ff;
+  --color-blue-100: #d9ecff;
+  --color-blue-200: #c6e2ff;
+  --color-blue-300: #a0cfff;
+  --color-blue-400: #66b1ff;
+  --color-blue-500: #409eff;
+  --color-blue-600: #409eff;
+  --color-blue-700: #337ecc;
+  --color-blue-800: #2b6cb0;
+
+  --color-slate-50: #f5f7fa;
+  --color-slate-100: #f0f2f5;
+  --color-slate-200: #dcdfe6;
+  --color-slate-300: #c0c4cc;
+  --color-slate-400: #a8abb2;
+  --color-slate-500: #909399;
+  --color-slate-600: #606266;
+  --color-slate-700: #606266;
+  --color-slate-800: #303133;
+  --color-slate-900: #303133;
+  --color-slate-950: #1d1e1f;
+
+  --color-emerald-50: #f0f9eb;
+  --color-emerald-100: #e1f3d8;
+  --color-emerald-300: #b3e19d;
+  --color-emerald-500: #67c23a;
+  --color-emerald-600: #67c23a;
+  --color-emerald-700: #529b2e;
+
+  --color-amber-50: #fdf6ec;
+  --color-amber-100: #faecd8;
+  --color-amber-500: #e6a23c;
+  --color-amber-600: #e6a23c;
+  --color-amber-700: #b88230;
+  --color-amber-800: #b88230;
+
+  --color-red-50: #fef0f0;
+  --color-red-100: #fde2e2;
+  --color-red-500: #f56c6c;
+  --color-red-600: #f56c6c;
+  --color-red-700: #c45656;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply bg-[#f2f3f5] text-slate-800;
+  }
+
+  button,
+  select,
+  input,
+  textarea {
+    transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: #409eff;
+    width: 14px;
+    height: 14px;
+  }
+}
+
+@layer components {
+  .primary-btn,
+  .secondary-btn,
+  .warning-btn {
+    @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded px-4 text-[13px];
+  }
+
+  .primary-btn {
+    @apply bg-blue-500 text-white hover:bg-blue-400 disabled:cursor-not-allowed disabled:bg-blue-300;
+  }
+
+  .warning-btn {
+    @apply bg-amber-500 text-white hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .secondary-btn {
+    @apply border border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-500 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-white disabled:text-slate-300;
+  }
+
+  .control {
+    @apply h-8 rounded border border-slate-200 bg-white px-3 text-[13px] text-slate-600 outline-none hover:border-slate-300 focus:border-blue-500;
+  }
+
+  .input {
+    @apply w-full rounded border border-slate-200 bg-white px-3 py-[7px] text-[13px] text-slate-700 outline-none placeholder:text-slate-300 hover:border-slate-300 focus:border-blue-500;
+  }
+
+  .table-action {
+    @apply whitespace-nowrap text-[13px] text-blue-500 hover:text-blue-400 disabled:cursor-not-allowed disabled:text-slate-300;
+  }
+
+  .table-action-danger {
+    @apply whitespace-nowrap text-[13px] text-red-500 hover:opacity-80 disabled:cursor-not-allowed disabled:text-slate-300;
+  }
+
+  .data-table {
+    @apply w-full border-collapse text-left text-[13px] text-slate-800;
+  }
+
+  .data-table th {
+    @apply h-10 whitespace-nowrap border-b border-r border-[#ebeef5] bg-white px-3 font-semibold last:border-r-0;
+  }
+
+  .data-table td {
+    @apply h-[34px] whitespace-nowrap border-b border-r border-[#ebeef5] px-3 last:border-r-0;
+  }
+
+  .data-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+
+  .data-table tbody tr:hover td {
+    @apply bg-slate-50;
+  }
+
+  .data-table tbody tr.current td {
+    @apply bg-blue-50;
+  }
+
+  .page-btn {
+    @apply flex h-8 min-w-8 items-center justify-center rounded bg-slate-50 px-2 text-[13px] font-semibold text-slate-600 hover:text-blue-500 disabled:cursor-not-allowed disabled:text-slate-300;
+  }
+
+  .page-btn.active {
+    @apply bg-blue-50 text-blue-500;
+  }
+
+  .dropdown-menu {
+    @apply absolute left-0 top-9 z-20 min-w-[160px] rounded border border-slate-200 bg-white py-1.5 shadow-[0_2px_12px_rgba(0,0,0,.1)];
+  }
+
+  .dropdown-item {
+    @apply block w-full px-4 py-2 text-left text-[13px] text-slate-600 hover:bg-blue-50 hover:text-blue-500 disabled:cursor-not-allowed disabled:bg-white disabled:text-slate-300;
+  }
+
+  .el-tag {
+    @apply inline-flex h-6 items-center gap-1 whitespace-nowrap rounded border px-2 text-[12px];
+  }
+
+  .modal-card {
+    @apply overflow-hidden rounded-md bg-white shadow-[0_6px_24px_rgba(0,0,0,.15)];
+  }
+
+  .info-alert {
+    @apply flex gap-2.5 rounded border border-blue-100 bg-blue-50 px-3.5 py-2.5 text-[12px] leading-[1.7] text-blue-700;
+  }
+
+  .warning-alert {
+    @apply mt-3 rounded border border-amber-100 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-700;
+  }
+
+  .form-grid {
+    @apply space-y-4;
+  }
+
+  .readonly-box {
+    @apply flex items-center justify-between rounded border border-slate-200 bg-slate-50 px-3 py-[7px] text-[13px];
+  }
+
+  .help {
+    @apply mt-1.5 text-[12px] leading-relaxed text-slate-400;
+  }
+
+  .tag {
+    @apply inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[12px] text-slate-600;
+  }
+
+  .tab-btn {
+    @apply flex-1 rounded py-1.5 text-[13px] text-slate-500;
+  }
+
+  .tab-btn.active {
+    @apply bg-white text-blue-500 shadow-sm;
+  }
+
+  .bottom-drawer {
+    animation: bottom-drawer-in 180ms ease-out;
+  }
+}
+
+@keyframes bottom-drawer-in {
+  from {
+    transform: translateY(100%);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
