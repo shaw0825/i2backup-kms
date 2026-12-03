@@ -121,7 +121,7 @@ const toastStyle: Record<ToastTone, string> = {
   info: "border-slate-200 bg-slate-50 text-slate-600",
 };
 
-type Page = "nodes" | "kms" | "backup-rule" | "restore-task";
+type Page = "nodes" | "kms" | "backup-rule" | "restore-task" | "restore-drill";
 type MenuItem = { key: string; label: string; icon?: string; page?: Page; children?: MenuItem[] };
 
 const MENU: MenuItem[] = [
@@ -145,7 +145,7 @@ const MENU: MenuItem[] = [
     { key: "application-protection", label: "应用保护", children: [
       { key: "backup-rule", label: "备份规则", page: "backup-rule" },
       { key: "restore-task", label: "恢复任务", page: "restore-task" },
-      { key: "restore-drill", label: "恢复演练" },
+      { key: "restore-drill", label: "恢复演练", page: "restore-drill" },
     ] },
   ] },
   { key: "cloud", label: "云灾备", icon: "cloud" },
@@ -162,6 +162,7 @@ const BREADCRUMB: Record<Page, string[]> = {
   kms: ["总览", "安全管理", "KMS管理"],
   "backup-rule": ["总览", "备份&恢复", "备份规则 · 新建"],
   "restore-task": ["总览", "备份&恢复", "恢复任务 · 新建"],
+  "restore-drill": ["总览", "备份&恢复", "恢复演练 · 新建"],
 };
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -279,7 +280,8 @@ function App() {
 
   const submitCsr = (nodeIds: number[], kmsId: string, algorithm: string) => {
     setNodes((list) => list.map((node) => !nodeIds.includes(node.id) ? node : { ...node, bindings: node.bindings.map((binding) => binding.kmsId === kmsId ? { ...binding, csrPending: true, pendingAlgorithm: algorithm } : binding) }));
-    const isBatch = (csrTarget?.nodeIds.length ?? 0) > 1;
+    // 以实际生成 CSR 的节点数判断打包方式，避免选中多个但仅一个可生成时误判
+    const isBatch = nodeIds.length > 1;
     const fileName = isBatch ? `nodes_kmip_csr_${timestamp()}.zip` : `${findNode(nodeIds[0])?.name}_${kmsId}_kmip.csr`;
     setCsrTarget(null);
     if (isBatch) setSelected([]);
@@ -336,7 +338,14 @@ function App() {
   const saveKms = (draft: KmsDraft, id?: string) => {
     const values = { name: draft.name.trim(), host: draft.host.trim(), port: Number(draft.port), note: draft.note.trim() };
     if (id) {
-      setServices((list) => list.map((service) => service.id === id ? { ...service, ...values, ca: draft.ca || service.ca } : service));
+      setServices((list) => list.map((service) => {
+        if (service.id !== id) return service;
+        // 已被节点引用的 KMS：访问地址、端口、CA 根证书已下发至节点，禁止变更
+        const referenced = nodes.some((node) => node.bindings.some((binding) => binding.kmsId === id));
+        return referenced
+          ? { ...service, name: values.name, note: values.note }
+          : { ...service, ...values, ca: draft.ca || service.ca };
+      }));
       showToast(`${values.name} 配置已更新`);
     } else {
       const newId = `kms-${Date.now()}`;
@@ -416,12 +425,12 @@ function App() {
             onDelete={requestDeleteKms}
             onTestBinding={testBinding}
             onAssociate={setAssociateFor}
-            onOpenNode={openDrawer}
             onCsr={(nodeId, kmsId) => openCsr([nodeId], kmsId)}
             onImport={openImport}
             onUnbind={(nodeId, kmsId) => { const node = findNode(nodeId); if (node) requestUnbind(node, kmsId); }}
             onToast={showToast}
           /> : page === "backup-rule" ? <BackupRulePage services={services} nodes={nodes} onToast={showToast}/>
+            : page === "restore-drill" ? <RestoreDrillPage onToast={showToast}/>
             : <RestoreTaskPage onToast={showToast}/>}
         </main>
 
@@ -459,7 +468,7 @@ function App() {
 
       {importTarget && importNode && importBinding && importService && <ImportModal node={importNode} service={importService} binding={importBinding} onClose={() => setImportTarget(null)} onSubmit={() => submitImport(importNode.id, importService.id)}/>}
 
-      {kmsForm && (!kmsForm.id || editingService) && <KmsFormModal service={editingService} services={services} onClose={() => setKmsForm(null)} onSave={(draft) => saveKms(draft, editingService?.id)}/>}
+      {kmsForm && (!kmsForm.id || editingService) && <KmsFormModal service={editingService} services={services} referenceCount={editingService ? nodes.filter((node) => node.bindings.some((binding) => binding.kmsId === editingService.id)).length : 0} onClose={() => setKmsForm(null)} onSave={(draft) => saveKms(draft, editingService?.id)}/>}
 
       {associateService && <AssociateNodesModal
         service={associateService}
@@ -592,13 +601,8 @@ function BackupRulePage({ services, nodes, onToast }: { services: KmsService[]; 
 
   const activeNodes = location === "source" ? sourceNodes : destinationNodes;
   const config = configs[location];
-  const availableServices = services.filter((service) => {
-    return activeNodes.length > 0 && activeNodes.every((node) => {
-      const binding = node.bindings.find((item) => item.kmsId === service.id);
-      return binding && isCertValid(binding);
-    });
-  });
-  const selectedService = availableServices.find((service) => service.id === config.kmsId) ?? availableServices[0];
+  // KMS 服务下拉展示所有已配置的 KMS，选定后不随加密位置切换而变化。
+  const selectedService = services.find((service) => service.id === config.kmsId) ?? services[0];
   const keys = selectedService ? KMS_KEY_CATALOG[selectedService.id] ?? [
     { id: `${selectedService.id}-backup-key-01`, type: "AES_256", description: "备份数据加密" },
     { id: `${selectedService.id}-backup-key-02`, type: "AES_256", description: "灾备数据加密" },
@@ -609,9 +613,18 @@ function BackupRulePage({ services, nodes, onToast }: { services: KmsService[]; 
     setConfigs((current) => ({ ...current, [location]: { ...current[location], ...update } }));
 
   const fetchKeys = () => {
+    if (!selectedService) return onToast("请先选择 KMS 服务", "warning");
     const offlineNodes = activeNodes.filter((node) => !node.online);
     if (offlineNodes.length) return onToast(`${offlineNodes.map((node) => node.name).join("、")} 离线，无法从 KMS 获取密钥列表`, "error");
-    if (!selectedService) return onToast(`所选${location === "source" ? "源端" : "目的端"}节点没有共同可用的 KMS，请检查节点关联及客户端证书`, "warning");
+    const locationLabel = location === "source" ? "源端" : "目的端";
+    // 校验当前加密位置的节点是否都关联了选中的 KMS 且客户端证书有效
+    const unboundNodes = activeNodes.filter((node) => !node.bindings.some((binding) => binding.kmsId === selectedService.id));
+    if (unboundNodes.length) return onToast(`${locationLabel}节点 ${unboundNodes.map((node) => node.name).join("、")} 未关联 ${selectedService.name}，无法获取密钥列表，请先在节点管理中完成关联`, "error");
+    const invalidCertNodes = activeNodes.filter((node) => {
+      const binding = node.bindings.find((item) => item.kmsId === selectedService.id);
+      return !binding || !isCertValid(binding);
+    });
+    if (invalidCertNodes.length) return onToast(`${locationLabel}节点 ${invalidCertNodes.map((node) => node.name).join("、")} 的 ${selectedService.name} 客户端证书无效或未配置，无法获取密钥列表`, "error");
     setLoaded((current) => ({ ...current, [location]: true }));
     updateConfig({ kmsId: selectedService.id });
     setKeyPickerOpen(true);
@@ -676,9 +689,9 @@ function BackupRulePage({ services, nodes, onToast }: { services: KmsService[]; 
             <label className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>KMS 服务</label>
             <div className="w-full max-w-[560px]">
               <select className="input" value={selectedService?.id ?? ""} onChange={(e) => { updateConfig({ kmsId: e.target.value, keyId: "" }); setLoaded((current) => ({ ...current, [location]: false })); }}>
-                {availableServices.map((service) => <option key={service.id} value={service.id}>{service.name} · {endpoint(service)}</option>)}
+                {services.map((service) => <option key={service.id} value={service.id}>{service.name} · {endpoint(service)}</option>)}
               </select>
-              {!availableServices.length && <p className="help text-red-500">所选节点没有共同可用的 KMS，请确认每个节点均已关联同一 KMS，并配置有效客户端证书。</p>}
+              <p className="help flex items-start gap-1.5 !text-amber-600"><span className="mt-px shrink-0"><Icon name="alert" size={12}/></span><span><b>注意：执行加密的所有节点必须已关联该 KMS，且客户端证书有效，否则无法从 KMS 获取密钥列表。</b>选定后切换加密位置，KMS 保持不变。</span></p>
             </div>
           </div>
           <div className="flex items-center gap-5">
@@ -689,25 +702,13 @@ function BackupRulePage({ services, nodes, onToast }: { services: KmsService[]; 
             </div>
           </div>
           <div className="flex items-start gap-5">
-            <span className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600">节点访问 KMS</span>
-            <div className="w-full max-w-[560px]">
-              <div className="overflow-hidden rounded border border-slate-200 bg-slate-50">
-                {activeNodes.map((node, index) => <div key={node.id} className={`flex items-center justify-between px-3 py-2 text-[13px] ${index ? "border-t border-slate-200" : ""}`}>
-                  <span><b className="font-medium">{node.name}</b><span className="ml-2 font-mono text-[12px] text-slate-400">{node.ip}</span></span>
-                  <span className={node.online ? "text-emerald-600" : "text-red-500"}>{node.online ? "在线" : "离线"}</span>
-                </div>)}
-              </div>
-              <p className="help">控制台不连接 KMS。所有节点必须关联同一 KMS 且客户端证书有效，并使用同一密钥 ID 执行数据加密。</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-5">
             <label className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>密钥</label>
             <div className="w-full max-w-[560px]">
               <div className="flex gap-2">
                 <div className={`input flex flex-1 items-center truncate ${!config.keyId ? "text-slate-400" : ""}`}>
                   {config.keyId ? <span className="truncate font-mono text-[13px]">{config.keyId}</span> : "未选择密钥，请点击右侧按钮选择"}
                 </div>
-                <button disabled={!availableServices.length} onClick={fetchKeys} className="secondary-btn h-auto px-4"><Icon name="key" size={14}/>选择密钥</button>
+                <button disabled={!services.length} onClick={fetchKeys} className="secondary-btn h-auto px-4"><Icon name="key" size={14}/>选择密钥</button>
               </div>
               {selectedKey && <div className="mt-2 flex items-center gap-4 rounded bg-slate-50 px-3 py-2 text-[12px] text-slate-500"><span>客户主密钥ID：<b className="font-mono font-medium text-slate-700">{selectedKey.id}</b></span><span>密钥类型：{selectedKey.type}</span><span>密钥描述：{selectedKey.description}</span></div>}
             </div>
@@ -876,29 +877,140 @@ const RESTORE_BACKUP_SETS: RestoreBackupSet[] = [
 function RestoreTaskPage({ onToast }: { onToast: (message: string, tone?: ToastTone) => void }) {
   const [selectedId, setSelectedId] = useState(RESTORE_BACKUP_SETS[0].id);
   const [encryptionExpanded, setEncryptionExpanded] = useState(false);
+  const [step, setStep] = useState<"basic" | "content" | "params">("basic");
+  const [decryptEnabled, setDecryptEnabled] = useState(true);
+  const [decryptKmsId, setDecryptKmsId] = useState(() => {
+    const initial = RESTORE_BACKUP_SETS[0].encryption;
+    if (initial.mode !== "kms") return "";
+    return RESTORE_KMS_SERVICES.find((service) => service.name === initial.kmsName)?.id ?? "";
+  });
+  const [basicForm, setBasicForm] = useState({ name: "", type: "文件", source: "标准备份", restoreType: "普通恢复", launch: "手动启动", priority: "90000", timeout: "0" });
   const selected = RESTORE_BACKUP_SETS.find((item) => item.id === selectedId) ?? RESTORE_BACKUP_SETS[0];
   const encryption = selected.encryption;
+  const isKmsEncrypted = encryption.mode === "kms";
+  const kmsEndpoint = (id: string) => {
+    const service = RESTORE_KMS_SERVICES.find((item) => item.id === id);
+    return service ? `${service.name} · ${service.endpoint}` : "";
+  };
   const steps = ["基本参数", "备份集&恢复内容", "恢复目标", "参数配置", "确认&提交"];
 
   const selectBackupSet = (id: string) => {
     setSelectedId(id);
     setEncryptionExpanded(false);
+    if (id === selectedId) return;
+    const nextEncryption = RESTORE_BACKUP_SETS.find((item) => item.id === id)?.encryption;
+    // 下拉框 value 使用 KMS id，需按备份集记录的 KMS 名称反查匹配项
+    const matched = nextEncryption?.mode === "kms" ? RESTORE_KMS_SERVICES.find((service) => service.name === nextEncryption.kmsName) : undefined;
+    setDecryptKmsId(matched?.id ?? "");
   };
 
   const next = () => {
-    onToast(encryption.mode === "kms"
-      ? `已选择第三方 KMS 加密备份集：${encryption.kmsName} / ${encryption.keyId}`
-      : `已选择本地密钥加密备份集：${encryption.location} / ${encryption.algorithm}`);
+    if (step === "basic") {
+      if (!basicForm.name.trim()) return onToast("请输入规则名称", "warning");
+      if (!basicForm.priority.trim()) return onToast("请输入优先级", "warning");
+      const timeout = Number(basicForm.timeout);
+      if (!basicForm.timeout.trim() || timeout < 0 || timeout > 168) return onToast("超时阈值范围为 0 ~ 168 小时", "warning");
+      setStep("content");
+      return;
+    }
+    if (step === "content") {
+      setStep("params");
+      return;
+    }
+    if (decryptEnabled && !decryptKmsId) {
+      return onToast("请选择用于数据解密的 KMS 服务", "warning");
+    }
+    const summary = decryptEnabled
+      ? `已启用备份数据解密：密钥来源 第三方 KMS / ${kmsEndpoint(decryptKmsId)}`
+      : "未启用备份数据解密，恢复的数据将保持加密状态";
+    onToast(`参数配置已保存：${summary}`);
   };
 
-  return <Card className="min-h-[calc(100vh-148px)] overflow-hidden !p-0">
-    <div className="grid grid-cols-5 bg-slate-50 px-3 py-3">
-      {steps.map((step, index) => <div key={step} className={`relative flex items-center justify-center gap-2 py-2 text-[13px] ${index === 0 ? "text-emerald-600" : index === 1 ? "font-semibold text-slate-800" : "text-slate-400"}`}>
-        <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${index === 0 ? "border-emerald-500 text-emerald-600" : index === 1 ? "border-2 border-slate-800" : "border-slate-300"}`}>{index === 0 && <Icon name="check" size={10}/>}</span>
-        {step}
-        {index < steps.length - 1 && <span className="absolute right-0 text-xl font-light text-slate-300">›</span>}
-      </div>)}
+  const stepBar = (active: number) => <div className="grid grid-cols-5 bg-slate-50 px-3 py-3">
+    {steps.map((item, index) => <div key={item} className={`relative flex items-center justify-center gap-2 py-2 text-[13px] ${index < active ? "text-emerald-600" : index === active ? "font-semibold text-slate-800" : "text-slate-400"}`}>
+      <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${index < active ? "border-emerald-500 text-emerald-600" : index === active ? "border-2 border-slate-800" : "border-slate-300"}`}>{index < active && <Icon name="check" size={10}/>}</span>
+      {item}
+      {index < steps.length - 1 && <span className="absolute right-0 text-xl font-light text-slate-300">›</span>}
+    </div>)}
+  </div>;
+
+  const updateBasic = (key: keyof typeof basicForm, value: string) => setBasicForm((current) => ({ ...current, [key]: value }));
+
+  if (step === "basic") return <Card className="min-h-[calc(100vh-148px)] overflow-hidden !p-0">
+    {stepBar(0)}
+    <div className="max-w-[930px] px-24 py-6">
+      <div className="space-y-5">
+        <div className="flex items-center gap-5"><label className="w-40 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>规则名称</label><input className="input max-w-[340px]" value={basicForm.name} onChange={(e) => updateBasic("name", e.target.value)} placeholder="请输入规则名称"/></div>
+        <div className="flex items-center gap-5"><label className="w-40 text-right text-[13px] text-slate-600">规则类型</label><select className="input max-w-[340px]" value={basicForm.type} onChange={(e) => updateBasic("type", e.target.value)}><option>文件</option><option>数据库</option><option>虚拟化</option></select></div>
+        <div className="flex items-center gap-5"><span className="w-40 text-right text-[13px] text-slate-600">备份集来源</span><div className="flex gap-8">{["标准备份", "合成备份"].map((item) => <label key={item} className="flex cursor-pointer items-center gap-2 text-[13px]"><input type="radio" name="basic-source" checked={basicForm.source === item} onChange={() => updateBasic("source", item)}/>{item}</label>)}</div></div>
+        <div className="flex items-center gap-5"><span className="w-40 text-right text-[13px] text-slate-600">恢复类型</span><div className="flex gap-8">{["普通恢复", "瞬时恢复"].map((item) => <label key={item} className="flex cursor-pointer items-center gap-2 text-[13px]"><input type="radio" name="basic-restore" checked={basicForm.restoreType === item} onChange={() => updateBasic("restoreType", item)}/>{item}</label>)}</div></div>
+        <div className="flex items-center gap-5"><span className="w-40 text-right text-[13px] text-slate-600">启动方式</span><div className="flex gap-8">{["手动启动", "立即启动", "预约启动"].map((item) => <label key={item} className="flex cursor-pointer items-center gap-2 text-[13px]"><input type="radio" name="basic-launch" checked={basicForm.launch === item} onChange={() => updateBasic("launch", item)}/>{item}</label>)}</div></div>
+        <div className="flex items-center gap-5"><label className="w-40 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>优先级</label><input className="input max-w-[340px]" inputMode="numeric" value={basicForm.priority} onChange={(e) => updateBasic("priority", e.target.value.replace(/\D/g, ""))}/></div>
+        <div className="flex items-center gap-5"><label className="w-40 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>超时阈值</label><div className="flex max-w-[340px] flex-1 items-center gap-2"><input className="input flex-1" inputMode="numeric" value={basicForm.timeout} onChange={(e) => updateBasic("timeout", e.target.value.replace(/\D/g, ""))}/><span className="shrink-0 text-[12px] text-slate-400">小时(0 ~ 168)</span></div></div>
+      </div>
+
+      <div className="ml-[180px] mt-8 flex gap-3">
+        <button onClick={() => onToast("已是第一步", "info")} className="secondary-btn">上一步</button>
+        <button onClick={next} className="primary-btn">下一步</button>
+        <button onClick={() => onToast("已取消新建恢复任务，本原型不会保存配置", "info")} className="secondary-btn">取消</button>
+      </div>
     </div>
+  </Card>;
+
+  if (step === "params") return <Card className="min-h-[calc(100vh-148px)] overflow-hidden !p-0">
+    {stepBar(3)}
+
+    <div className="flex h-14 items-end gap-9 border-b border-slate-200 px-5">
+      {["通用参数", "镜像设置", "压缩加密", "带宽控制"].map((tab) => <button key={tab} onClick={() => tab !== "压缩加密" && onToast(`「${tab}」不在本次 KMS 解密原型范围内`, "info")} className={`h-11 border-b-2 px-1 text-[13px] ${tab === "压缩加密" ? "border-blue-500 text-blue-500" : "border-transparent text-slate-700"}`}>{tab}</button>)}
+    </div>
+
+    <div className="max-w-[930px] px-24 py-6">
+      <div className="space-y-5">
+        <div className="flex items-center gap-5 text-[13px] text-slate-400"><span className="w-40 text-right">传输压缩</span><Switch checked={false} onChange={() => {}} label="传输压缩" disabled/></div>
+        <div className="flex items-center gap-5 text-[13px] text-slate-400"><span className="w-40 text-right">传输加密</span><Switch checked={false} onChange={() => {}} label="传输加密" disabled/></div>
+        <div className="flex items-center gap-5 text-[13px]"><span className="w-40 text-right text-slate-600">备份数据解密</span><Switch checked={decryptEnabled} onChange={setDecryptEnabled} label="备份数据解密"/></div>
+      </div>
+
+      {decryptEnabled && <div className="mt-7 space-y-5">
+        <div className="flex items-start gap-5">
+          <span className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>密钥来源</span>
+          <div className="flex gap-8 py-2">
+            <label className="flex cursor-pointer items-center gap-2 text-[13px]"><input type="radio" name="decrypt-key-source" checked readOnly/>第三方 KMS</label>
+          </div>
+        </div>
+
+        <div className="flex items-start gap-5">
+          <label className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>KMS 服务</label>
+          <div className="w-full max-w-[560px]">
+            <select className="input" value={decryptKmsId} onChange={(e) => setDecryptKmsId(e.target.value)}>
+              <option value="">请选择 KMS 服务</option>
+              {RESTORE_KMS_SERVICES.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.endpoint}</option>)}
+            </select>
+            <p className="help flex items-start gap-1.5 !text-amber-600"><span className="mt-px shrink-0"><Icon name="alert" size={12}/></span><span><b>注意：恢复执行节点必须已关联该 KMS，且客户端证书有效，并具备备份时所用客户主密钥的使用权限，否则无法解密数据。</b></span></p>
+          </div>
+        </div>
+
+        {isKmsEncrypted && <div className="flex items-start gap-5">
+          <span className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600">备份加密信息</span>
+          <div className="grid w-full max-w-[560px] grid-cols-2 gap-x-8 gap-y-3 rounded border border-blue-100 bg-blue-50/40 p-4 text-[12px]">
+            <RestoreConfigItem label="客户主密钥ID" value={encryption.keyId} mono/>
+            <RestoreConfigItem label="密钥类型" value={encryption.keyType}/>
+            <RestoreConfigItem label="备份时 KMS" value={encryption.kmsName}/>
+            <RestoreConfigItem label="加密位置" value={encryption.location}/>
+          </div>
+        </div>}
+      </div>}
+
+      <div className="ml-[180px] mt-8 flex gap-3">
+        <button onClick={() => setStep("content")} className="secondary-btn">上一步</button>
+        <button onClick={next} className="primary-btn">下一步</button>
+        <button onClick={() => onToast("已取消新建恢复任务，本原型不会保存配置", "info")} className="secondary-btn">取消</button>
+      </div>
+    </div>
+  </Card>;
+
+  return <Card className="min-h-[calc(100vh-148px)] overflow-hidden !p-0">
+    {stepBar(1)}
 
     <div className="px-5 py-5">
       <div className="mb-3 flex items-center justify-between">
@@ -972,9 +1084,79 @@ function RestoreTaskPage({ onToast }: { onToast: (message: string, tone?: ToastT
       </div>
 
       <div className="mt-6 flex gap-3 pl-16">
-        <button onClick={() => onToast("已返回上一步", "info")} className="secondary-btn">上一步</button>
+        <button onClick={() => setStep("basic")} className="secondary-btn">上一步</button>
         <button onClick={next} className="primary-btn">下一步</button>
         <button onClick={() => onToast("已取消新建恢复任务，本原型不会保存配置", "info")} className="secondary-btn">取消</button>
+      </div>
+    </div>
+  </Card>;
+}
+
+const RESTORE_KMS_SERVICES = [
+  { id: "vault", name: "Vault Enterprise KMS", endpoint: "vault-kms.corp.local:5696" },
+  { id: "thales", name: "Thales CipherTrust", endpoint: "ciphertrust.corp.local:5696" },
+  { id: "entrust", name: "Entrust KeyControl", endpoint: "keycontrol-dr.corp.local:5696" },
+  { id: "fortanix", name: "Fortanix DSM KMS", endpoint: "fortanix-kms.corp.local:5696" },
+];
+
+function RestoreDrillPage({ onToast }: { onToast: (message: string, tone?: ToastTone) => void }) {
+  const [decryptEnabled, setDecryptEnabled] = useState(true);
+  const [decryptKmsId, setDecryptKmsId] = useState("");
+  const steps = ["基本参数", "演练策略", "恢复目标", "高级设置", "确认&提交"];
+  const tabs = ["通用参数", "压缩加密", "带宽控制"];
+
+  const next = () => {
+    if (decryptEnabled && !decryptKmsId) return onToast("请选择用于数据解密的 KMS 服务", "warning");
+    const service = RESTORE_KMS_SERVICES.find((item) => item.id === decryptKmsId);
+    onToast(decryptEnabled
+      ? `高级设置已保存：已启用备份数据解密（第三方 KMS / ${service ? `${service.name} · ${service.endpoint}` : ""}）`
+      : "高级设置已保存：未启用备份数据解密");
+  };
+
+  return <Card className="min-h-[calc(100vh-148px)] overflow-hidden !p-0">
+    <div className="grid grid-cols-5 bg-slate-50 px-3 py-3">
+      {steps.map((step, index) => <div key={step} className={`relative flex items-center justify-center gap-2 py-2 text-[13px] ${index < 3 ? "text-emerald-600" : index === 3 ? "font-semibold text-slate-800" : "text-slate-400"}`}>
+        <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${index < 3 ? "border-emerald-500 text-emerald-600" : index === 3 ? "border-2 border-slate-800" : "border-slate-300"}`}>{index < 3 && <Icon name="check" size={10}/>}</span>
+        {step}
+        {index < steps.length - 1 && <span className="absolute right-0 text-xl font-light text-slate-300">›</span>}
+      </div>)}
+    </div>
+
+    <div className="flex h-14 items-end gap-9 border-b border-slate-200 px-5">
+      {tabs.map((tab) => <button key={tab} onClick={() => tab !== "压缩加密" && onToast(`「${tab}」不在本次 KMS 解密原型范围内`, "info")} className={`h-11 border-b-2 px-1 text-[13px] ${tab === "压缩加密" ? "border-blue-500 text-blue-500" : "border-transparent text-slate-700"}`}>{tab}</button>)}
+    </div>
+
+    <div className="max-w-[930px] px-24 py-6">
+      <div className="space-y-5">
+        <div className="flex items-center gap-5 text-[13px] text-slate-400"><span className="w-40 text-right">传输压缩</span><Switch checked={false} onChange={() => {}} label="传输压缩" disabled/></div>
+        <div className="flex items-center gap-5 text-[13px] text-slate-400"><span className="w-40 text-right">传输加密</span><Switch checked={false} onChange={() => {}} label="传输加密" disabled/></div>
+        <div className="flex items-center gap-5 text-[13px]"><span className="w-40 text-right text-slate-600">备份数据解密</span><Switch checked={decryptEnabled} onChange={setDecryptEnabled} label="备份数据解密"/></div>
+      </div>
+
+      {decryptEnabled && <div className="mt-7 space-y-5">
+        <div className="flex items-start gap-5">
+          <span className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>密钥来源</span>
+          <div className="flex gap-8 py-2">
+            <label className="flex cursor-pointer items-center gap-2 text-[13px]"><input type="radio" name="drill-key-source" checked readOnly/>第三方 KMS</label>
+          </div>
+        </div>
+
+        <div className="flex items-start gap-5">
+          <label className="w-40 shrink-0 pt-2 text-right text-[13px] text-slate-600"><b className="mr-1 text-red-500">*</b>KMS 服务</label>
+          <div className="w-full max-w-[560px]">
+            <select className="input" value={decryptKmsId} onChange={(e) => setDecryptKmsId(e.target.value)}>
+              <option value="">请选择 KMS 服务</option>
+              {RESTORE_KMS_SERVICES.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.endpoint}</option>)}
+            </select>
+            <p className="help flex items-start gap-1.5 !text-amber-600"><span className="mt-px shrink-0"><Icon name="alert" size={12}/></span><span><b>注意：演练恢复节点必须已关联备份时所用的 KMS，且客户端证书有效，并具备原客户主密钥的使用权限，否则无法解密数据进行演练。</b></span></p>
+          </div>
+        </div>
+      </div>}
+
+      <div className="ml-[180px] mt-8 flex gap-3">
+        <button onClick={() => onToast("已返回上一步", "info")} className="secondary-btn">上一步</button>
+        <button onClick={next} className="primary-btn">下一步</button>
+        <button onClick={() => onToast("已取消新建恢复演练，本原型不会保存配置", "info")} className="secondary-btn">取消</button>
       </div>
     </div>
   </Card>;
@@ -1096,8 +1278,7 @@ function NodeKmsDrawer({ node, services, mode, kmsId, onModeChange, onSelectKms,
 
         {effectiveMode === "associate" ? <div className="flex flex-1 flex-col overflow-y-auto p-5">
           {node.bindings.length > 0 && <button onClick={() => onModeChange("manage")} className="mb-4 inline-flex items-center gap-1 self-start text-[12px] font-medium text-slate-500 hover:text-blue-600">← 返回证书管理</button>}
-          <div><h3 className="text-sm font-semibold text-slate-800">关联 KMS</h3><p className="mt-1 text-[12px] leading-relaxed text-slate-400">共 {services.length} 个 KMS 服务。关联后控制台会将 KMS 地址与 CA 证书下发至此节点，由节点直接与 KMS 建立 KMIP 连接；证书与私钥按 KMS 独立管理。</p></div>
-          <div className="mt-4 flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-[12px]"><span className="text-slate-500">可关联 <b className="text-slate-700">{available.length}</b> 个</span><span className="text-slate-400">已关联 {node.bindings.length} 个</span></div>
+          <div><h3 className="text-sm font-semibold text-slate-800">关联 KMS</h3></div>
           <div className="mt-3 space-y-3">
             {services.map((item) => {
               const associated = node.bindings.some((b) => b.kmsId === item.id);
@@ -1105,13 +1286,11 @@ function NodeKmsDrawer({ node, services, mode, kmsId, onModeChange, onSelectKms,
                 <input type="radio" name="kms-association" className="mt-1" disabled={associated} checked={!associated && chosenId === item.id} onChange={() => setAssociateId(item.id)}/>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center justify-between gap-2"><b className="truncate text-[13px] font-semibold text-slate-700">{item.name}</b><span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-medium ${associated ? "bg-slate-200 text-slate-500" : "bg-emerald-50 text-emerald-600"}`}>{associated ? "已关联" : "可关联"}</span></span>
-                  <span className="mt-1 block text-[12px] text-slate-400">KMIP</span>
-                  <span className="mt-2 flex items-center justify-between rounded bg-white px-2 py-1.5"><span className="truncate font-mono text-[11px] text-slate-500">{endpoint(item)}</span><span className="ml-2 shrink-0 text-[11px] text-slate-400">由节点发起连接</span></span>
+                  <span className="mt-1 block text-[12px] text-slate-400">KMIP · {endpoint(item)}</span>
                 </span>
               </label>;
             })}
           </div>
-          {!available.length && <div className="mt-3 rounded-lg border border-amber-100 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-700">当前没有可关联的 KMS。如需添加新服务，请前往全局 KMS 管理页面。</div>}
           <div className="mt-auto flex justify-end gap-2 pt-5"><button onClick={() => node.bindings.length ? onModeChange("manage") : onClose()} className="secondary-btn">取消</button><button disabled={!chosenId} onClick={() => onAssociate(chosenId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">确认关联</button></div>
         </div> : binding && service ? <BindingPanel node={node} service={service} binding={binding}/> : null}
       </div>
@@ -1124,17 +1303,17 @@ function NodeKmsDrawer({ node, services, mode, kmsId, onModeChange, onSelectKms,
           </>}
           {bindingStatus(binding) === "待签发" && <>
             <button disabled={!node.online} title={writeTip} onClick={() => onCsr(binding.kmsId)} className="secondary-btn disabled:cursor-not-allowed disabled:text-slate-300">重新导出 CSR</button>
-            <button disabled={!node.online} title={writeTip} onClick={() => onImport(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">导入签发证书</button>
+            <button disabled={!node.online} title={writeTip} onClick={() => onImport(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">导入客户端证书</button>
           </>}
           {binding.cert && <>
             <button disabled={!node.online} title={writeTip} onClick={() => onTest(binding.kmsId)} className="secondary-btn">节点连接测试</button>
             <button onClick={() => onExportCertificate(service)} className="secondary-btn"><Icon name="download" size={15}/>导出客户端证书</button>
             {binding.csrPending
-              ? <button disabled={!node.online} title={writeTip} onClick={() => onImport(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">导入签发证书</button>
+              ? <button disabled={!node.online} title={writeTip} onClick={() => onImport(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">导入客户端证书</button>
               : bindingStatus(binding) === "即将过期"
                 ? <>
                   <button disabled={!node.online} title={writeTip} onClick={() => onCsr(binding.kmsId)} className="secondary-btn disabled:cursor-not-allowed disabled:text-slate-300">重新生成 CSR</button>
-                  <button disabled={!node.online} title={writeTip} onClick={() => onImport(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">导入签发证书</button>
+                  <button disabled={!node.online} title={writeTip} onClick={() => onImport(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">导入客户端证书</button>
                 </>
                 : <button disabled={!node.online} title={writeTip} onClick={() => onCsr(binding.kmsId)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">重新生成 CSR</button>}
           </>}
@@ -1164,11 +1343,7 @@ function BindingPanel({ node, service, binding }: { node: Node; service: KmsServ
       {cert && <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/70"><div className={`h-full rounded-full ${statusTone[status].dot}`} style={{ width: `${progress}%` }}/></div>}
     </div>
 
-    <p className="mt-3 text-[12px] text-slate-400">连接方式：节点 {node.name} → {endpoint(service)}（KMIP / mTLS）{binding.lastCheck && ` · 最近检测 ${formatDate(binding.lastCheck.at)} ${binding.lastCheck.ok ? "成功" : "失败"}`}</p>
-
-    {cert && binding.csrPending
-      ? <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-blue-800">新 CSR 已生成（{binding.pendingAlgorithm}）。请人工提交至 CA 或 KMS 完成签发，再返回此处导入新证书；导入前当前证书仍保持正常运行。</div>
-      : cert && <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-600">{status === "即将过期" ? "证书即将过期。如已取得新签发证书，请直接导入；如尚未申请，请先重新生成并导出 CSR，人工提交至 CA 或 KMS 签发。" : "证书更新需先重新生成并导出 CSR，人工提交至 CA 或 KMS 签发，再导入新证书；系统不会自动完成续期。"}</div>}
+    {cert && binding.csrPending && <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-blue-800">新 CSR 已生成（{binding.pendingAlgorithm}）。请人工提交至 CA 或 KMS 完成签发，再返回此处导入新证书；导入前当前证书仍保持正常运行。</div>}
 
     {cert ? <>
       <DetailSection title="证书身份"><DetailRow label="Common Name (CN)" value={node.name}/><DetailRow label="SAN" value={<div className="flex flex-wrap justify-end gap-1"><span className="tag">IP: {node.ip}</span><span className="tag">DNS: {node.fqdn}</span></div>}/></DetailSection>
@@ -1183,7 +1358,6 @@ function BindingPanel({ node, service, binding }: { node: Node; service: KmsServ
     </> : <div className="mt-5 rounded-xl border border-dashed border-slate-200 p-5 text-center">
       <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 text-blue-600"><Icon name="key"/></div>
       <p className="mt-3 text-[13px] font-medium text-slate-700">{status === "待签发" ? `CSR 已生成（${binding.pendingAlgorithm}），等待签发` : "尚未配置客户端证书"}</p>
-      <p className="mt-1 text-[12px] text-slate-400">该凭证及私钥仅用于连接 {service.name}</p>
     </div>}
   </div>;
 }
@@ -1222,7 +1396,6 @@ function NodesPage({ nodes, selected, onSelectedChange, onOpenKms, onCsr, onToas
   const currentPage = Math.min(page, pageCount);
   const rows = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const pageSelected = rows.filter((node) => selected.includes(node.id)).length;
-  const selectedNodes = nodes.filter((node) => selected.includes(node.id));
   const filtersActive = typeFilter !== "全部" || statusFilter !== "全部";
 
   const search = () => { setKeyword(query); setPage(1); };
@@ -1232,27 +1405,18 @@ function NodesPage({ nodes, selected, onSelectedChange, onOpenKms, onCsr, onToas
     const ids = rows.map((node) => node.id);
     onSelectedChange(checked ? [...new Set([...selected, ...ids])] : selected.filter((id) => !ids.includes(id)));
   };
-  const distributeCa = () => {
-    setMoreOpen(false);
-    const online = selectedNodes.filter((node) => node.online);
-    if (!online.length) return onToast("所选节点均已离线，无法下发 CA 根证书", "error");
-    const skipped = selectedNodes.length - online.length;
-    onToast(`已向 ${online.length} 个在线节点下发 CA 根证书链${skipped ? `，跳过 ${skipped} 个离线节点` : ""}`);
-  };
-
   return <Card>
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-3">
         <button onClick={() => onToast("请在目标主机安装节点包，Agent 启动后将自动注册到控制台", "info")} className="primary-btn">新建</button>
         <button onClick={() => onToast("节点列表已刷新")} className="primary-btn">刷新</button>
-        <button disabled={!selected.length} onClick={() => onCsr(selected)} className="primary-btn">生成 CSR</button>
+        <button disabled={!selected.length} onClick={() => onToast(`已删除 ${selected.length} 个节点（原型不实际删除）`, "info")} className="primary-btn disabled:cursor-not-allowed disabled:opacity-50">删除</button>
         <div className="relative">
           <button aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)} className="primary-btn">更多<Icon name="caret" size={13}/></button>
           {moreOpen && <>
             <div className="fixed inset-0 z-10" onClick={() => setMoreOpen(false)}/>
             <div role="menu" className="dropdown-menu">
-              <button role="menuitem" disabled={!selected.length} onClick={distributeCa} className="dropdown-item">分发 CA 根证书</button>
-              <button role="menuitem" disabled={!selected.length} onClick={() => { onSelectedChange([]); setMoreOpen(false); }} className="dropdown-item">清除选择</button>
+              <button role="menuitem" disabled={!selected.length} onClick={() => { onCsr(selected); setMoreOpen(false); }} className="dropdown-item">生成 CSR</button>
             </div>
           </>}
         </div>
@@ -1312,7 +1476,7 @@ function NodesPage({ nodes, selected, onSelectedChange, onOpenKms, onCsr, onToas
   </Card>;
 }
 
-function KmsManagementPage({ services, nodes, activeId, onSelect, onCreate, onEdit, onDelete, onTestBinding, onAssociate, onOpenNode, onCsr, onImport, onUnbind, onToast }: {
+function KmsManagementPage({ services, nodes, activeId, onSelect, onCreate, onEdit, onDelete, onTestBinding, onAssociate, onCsr, onImport, onUnbind, onToast }: {
   services: KmsService[];
   nodes: Node[];
   activeId?: string;
@@ -1322,7 +1486,6 @@ function KmsManagementPage({ services, nodes, activeId, onSelect, onCreate, onEd
   onDelete: (service: KmsService) => void;
   onTestBinding: (nodeId: number, kmsId: string) => void;
   onAssociate: (id: string) => void;
-  onOpenNode: (nodeId: number, kmsId: string) => void;
   onCsr: (nodeId: number, kmsId: string) => void;
   onImport: (nodeId: number, kmsId: string) => void;
   onUnbind: (nodeId: number, kmsId: string) => void;
@@ -1429,7 +1592,6 @@ function KmsManagementPage({ services, nodes, activeId, onSelect, onCreate, onEd
                     <td><div className="flex gap-3">
                       <button disabled={!node.online} title={tip} onClick={action.run} className="table-action">{action.label}</button>
                       <button disabled={!node.online || !binding.cert} title={!node.online ? OFFLINE_TIP : !binding.cert ? "尚未导入客户端证书" : "由节点发起连接测试"} onClick={() => onTestBinding(node.id, active.id)} className="table-action">连接测试</button>
-                      <button onClick={() => { setNodeDrawerOpen(false); onOpenNode(node.id, active.id); }} className="table-action">详情</button>
                       <button onClick={() => onUnbind(node.id, active.id)} className="table-action-danger">解除关联</button>
                     </div></td>
                   </tr>;
@@ -1458,7 +1620,8 @@ function CsrModal({ targets, services, initialKmsId, onClose, onSubmit }: {
   const [kmsId, setKmsId] = useState(() => (initialKmsId && options.some((s) => s.id === initialKmsId) ? initialKmsId : options[0]?.id) ?? "");
   const [algorithm, setAlgorithm] = useState(KEY_ALGORITHMS[0]);
   const [cn, setCn] = useState(single?.name ?? "");
-  const [sans, setSans] = useState<string[]>(single ? [`IP: ${single.ip}`, `DNS: ${single.fqdn}`] : []);
+  const [cnMap, setCnMap] = useState<Record<number, string>>({});
+  const [sans, setSans] = useState<string[]>(single ? [single.ip, single.fqdn] : []);
   const [sanInput, setSanInput] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [dn, setDn] = useState({ o: "", ou: "", c: "CN", st: "", l: "" });
@@ -1468,16 +1631,13 @@ function CsrModal({ targets, services, initialKmsId, onClose, onSubmit }: {
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const eligible = targets.filter((node) => node.online && node.bindings.some((binding) => binding.kmsId === kmsId));
-  const offlineCount = targets.filter((node) => !node.online).length;
-  const unboundCount = targets.filter((node) => node.online && !node.bindings.some((binding) => binding.kmsId === kmsId)).length;
   const regenerating = eligible.some((node) => { const binding = node.bindings.find((b) => b.kmsId === kmsId); return binding ? hasLocalKey(binding) : false; });
 
   const addSan = () => {
     const value = sanInput.trim();
     if (!value) return;
     if (/\s/.test(value)) return setError("SAN 不能包含空格");
-    const entry = /^(\d{1,3}\.){3}\d{1,3}$/.test(value) || value.includes(":") ? `IP: ${value}` : `DNS: ${value}`;
-    if (!sans.includes(entry)) setSans([...sans, entry]);
+    if (!sans.includes(value)) setSans([...sans, value]);
     setSanInput("");
     setError("");
   };
@@ -1485,6 +1645,10 @@ function CsrModal({ targets, services, initialKmsId, onClose, onSubmit }: {
   const submit = () => {
     if (!kmsId) return setError("请选择目标 KMS");
     if (single && !cn.trim()) return setError("请填写通用名称 (CN)");
+    if (!single) {
+      const missing = eligible.filter((node) => !(cnMap[node.id] ?? "").trim());
+      if (missing.length) return setError(`请为以下节点填写通用名称 (CN)：${missing.map((node) => node.name).join("、")}`);
+    }
     if (dn.c && !/^[A-Z]{2}$/.test(dn.c)) return setError("国家/地区代码需为 2 位大写字母");
     if (!eligible.length) return setError("没有可生成 CSR 的节点：所选节点均离线或未关联此 KMS");
     setError("");
@@ -1496,27 +1660,30 @@ function CsrModal({ targets, services, initialKmsId, onClose, onSubmit }: {
     <div className="modal-card w-[560px]">
       <ModalHeader title={single ? "生成并导出 CSR" : "批量生成并导出 CSR"} subtitle="创建节点客户端证书签名请求" onClose={onClose} disabled={submitting}/>
       <div className="max-h-[70vh] overflow-y-auto px-6 py-5">
-        <div className="info-alert"><span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[12px] font-bold text-blue-700">i</span><p>私钥将在目标节点本地安全生成并加密存储，不会离开节点。下载的 CSR 文件请提交至您的企业 CA 或第三方 KMS 签发 SSL 证书。</p></div>
+        {single && <div className="info-alert"><span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[12px] font-bold text-blue-700">i</span><p>私钥将在目标节点本地安全生成并加密存储，不会离开节点。下载的 CSR 文件请提交至您的企业 CA 或第三方 KMS 签发 SSL 证书。</p></div>}
         {regenerating && <div className="warning-alert">重新生成 CSR 将覆盖当前未绑定的临时私钥；已生效的旧证书在导入新证书前仍保持正常运行，不会中断当前加密备份任务。</div>}
         {error && <ErrorAlert message={error}/>}
         <div className="form-grid mt-5">
           <Field label="目标节点"><div className="readonly-box"><span className="font-medium">{single ? single.name : `已选择 ${targets.length} 个节点`}</span><span className="text-slate-400">{single ? single.ip : `将为 ${eligible.length} 个节点分别生成并打包为 .zip`}</span></div>
-            {!single && (offlineCount > 0 || unboundCount > 0) && <p className="help text-amber-600">{[offlineCount && `${offlineCount} 个离线节点`, unboundCount && `${unboundCount} 个未关联此 KMS 的节点`].filter(Boolean).join("、")}将被跳过。</p>}
           </Field>
           <Field label="目标 KMS" required>
             <select className="input" value={kmsId} onChange={(e) => setKmsId(e.target.value)}>{options.map((item) => <option key={item.id} value={item.id}>{item.name} · {endpoint(item)}</option>)}</select>
-            <p className="help">将为该 KMS 独立生成并保存私钥，不与其他 KMS 共享。</p>
           </Field>
           <Field label="密钥算法与长度" required><select className="input" value={algorithm} onChange={(e) => setAlgorithm(e.target.value)}>{KEY_ALGORITHMS.map((item, index) => <option key={item} value={item}>{item}{index === 0 ? "（推荐）" : item === "SM2" ? "（国密）" : ""}</option>)}</select></Field>
           <Field label="通用名称 Common Name (CN)" required>
-            {single ? <input className="input" value={cn} onChange={(e) => setCn(e.target.value)}/> : <div className="readonly-box text-slate-500">自动使用各节点主机名 (Hostname)</div>}
-            <p className="help">部分第三方 KMS 会校验客户端证书 CN 与注册客户端标识的一致性。</p>
+            {single ? <input className="input" value={cn} onChange={(e) => setCn(e.target.value)}/> : <div className="space-y-2">
+              {targets.map((node) => { const eligibleNode = node.online && node.bindings.some((binding) => binding.kmsId === kmsId); return <div key={node.id} className="flex items-center gap-2">
+                <span className={`flex w-[150px] shrink-0 items-center gap-1.5 text-[12px] ${eligibleNode ? "text-slate-700" : "text-slate-400"}`} title={node.name}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${eligibleNode ? "bg-emerald-500" : "bg-slate-300"}`}/><span className="truncate font-medium">{node.name}</span></span>
+                <input className="input flex-1" disabled={!eligibleNode} placeholder={eligibleNode ? "请输入该节点的 CN 名称" : node.online ? "未关联此 KMS，跳过" : "节点离线，跳过"} value={cnMap[node.id] ?? ""} onChange={(e) => { setCnMap((current) => ({ ...current, [node.id]: e.target.value })); setError(""); }}/>
+              </div>; })}
+            </div>}
+            {single && <p className="help">部分第三方 KMS 会校验客户端证书 CN 与注册客户端标识的一致性。</p>}
           </Field>
           <Field label="主题备用名称 SAN">
             {single ? <div className="input flex min-h-10 flex-wrap items-center gap-1.5 py-1.5">
               {sans.map((san) => <span key={san} className="tag">{san}<button type="button" aria-label={`移除 ${san}`} onClick={() => setSans(sans.filter((item) => item !== san))} className="ml-0.5 text-slate-400 hover:text-slate-700">×</button></span>)}
               <input value={sanInput} onChange={(e) => setSanInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addSan(); } else if (e.key === "Backspace" && !sanInput && sans.length) setSans(sans.slice(0, -1)); }} onBlur={addSan} className="min-w-24 flex-1 outline-none" placeholder="输入 IP 或域名后按回车"/>
-            </div> : <div className="readonly-box text-slate-500">自动使用各节点业务 IP 与 FQDN</div>}
+            </div> : <div className="readonly-box text-slate-500">自动使用各节点管理地址和主机名</div>}
           </Field>
         </div>
         <button onClick={() => setAdvanced(!advanced)} className="mt-5 flex w-full items-center justify-between border-t border-slate-100 pt-4 text-[13px] font-medium text-slate-700"><span>高级选项 · 主体可分辨名称 DN</span><span className={`transition ${advanced ? "rotate-90" : ""}`}><Icon name="chevron" size={14}/></span></button>
@@ -1600,7 +1767,8 @@ function ImportModal({ node, service, binding, onClose, onSubmit }: { node: Node
   </Overlay>;
 }
 
-function KmsFormModal({ service, services, onClose, onSave }: { service?: KmsService; services: KmsService[]; onClose: () => void; onSave: (draft: KmsDraft) => void }) {
+function KmsFormModal({ service, services, referenceCount = 0, onClose, onSave }: { service?: KmsService; services: KmsService[]; referenceCount?: number; onClose: () => void; onSave: (draft: KmsDraft) => void }) {
+  const locked = Boolean(service) && referenceCount > 0;
   const [draft, setDraft] = useState<KmsDraft>(() => service
     ? { name: service.name, host: service.host, port: String(service.port), ca: "", note: service.note }
     : { name: "", host: "", port: "5696", ca: "", note: "" });
@@ -1625,13 +1793,20 @@ function KmsFormModal({ service, services, onClose, onSave }: { service?: KmsSer
       <ModalHeader title={service ? "修改 KMS" : "新增 KMS"} subtitle={service ? service.name : "注册第三方 KMIP 密钥管理服务"} onClose={onClose}/>
       <div className="max-h-[72vh] overflow-y-auto px-6 py-5">
         <div className="info-alert mb-5"><span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[12px] font-bold text-blue-700">i</span><p>控制台仅保存 KMS 配置，不直接连接 KMS。节点关联后，访问地址与 CA 根证书会下发至节点，由节点直接与 KMS 建立 KMIP 连接，并为每个节点独立管理客户端证书。</p></div>
+        {locked && <div role="alert" className="mb-5 flex items-start gap-2 rounded-lg border border-amber-100 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-700"><span className="mt-0.5 shrink-0"><Icon name="alert" size={13}/></span>该 KMS 已被 {referenceCount} 个节点关联，访问地址、访问端口与 CA 根证书已下发至节点，不允许修改。如需变更，请先解除所有节点关联。</div>}
         <div className="grid grid-cols-2 gap-4">
           <div className="col-span-2"><Field label="KMS 名称" required error={errors.name}><input className="input" value={draft.name} onChange={(e) => update("name", e.target.value)} placeholder="例如：生产环境 Vault KMS"/></Field></div>
           <Field label="服务类型"><div className="readonly-box text-slate-600">KMIP</div></Field>
-          <Field label="访问地址" required error={errors.host}><input className="input" value={draft.host} onChange={(e) => update("host", e.target.value)} placeholder="kms.example.com 或 172.20.66.10"/><p className="help">需确保关联节点可访问此地址</p></Field>
-          <Field label="访问端口" required error={errors.port}><input className="input" inputMode="numeric" value={draft.port} onChange={(e) => update("port", e.target.value.replace(/\D/g, ""))}/></Field>
+          {locked
+            ? <Field label="访问地址" required><div className="readonly-box text-slate-600">{draft.host}</div><p className="help">已下发至 {referenceCount} 个节点，不允许修改</p></Field>
+            : <Field label="访问地址" required error={errors.host}><input className="input" value={draft.host} onChange={(e) => update("host", e.target.value)} placeholder="kms.example.com 或 172.20.66.10"/><p className="help">需确保关联节点可访问此地址</p></Field>}
+          {locked
+            ? <Field label="访问端口" required><div className="readonly-box text-slate-600">{draft.port}</div></Field>
+            : <Field label="访问端口" required error={errors.port}><input className="input" inputMode="numeric" value={draft.port} onChange={(e) => update("port", e.target.value.replace(/\D/g, ""))}/></Field>}
           <div className="col-span-2"><Field label="CA 根证书" required={!service} error={errors.ca}>
-            <FileDrop text={service ? "上传新的 CA 证书以替换" : "上传 KMS 服务端 CA 证书"} hint={service ? `当前：${service.ca}` : ".crt、.pem、.cer，单文件不超过 1MB"} accept=".crt,.pem,.cer" fileName={draft.ca} onFile={(name) => update("ca", name)} onError={(message) => setErrors((current) => ({ ...current, ca: message }))}/>
+            {locked
+              ? <div className="readonly-box flex items-center gap-2 text-slate-600"><Icon name="file" size={14}/>{service?.ca}<span className="text-[12px] text-slate-400">（已下发，不允许替换）</span></div>
+              : <FileDrop text={service ? "上传新的 CA 证书以替换" : "上传 KMS 服务端 CA 证书"} hint={service ? `当前：${service.ca}` : ".crt、.pem、.cer，单文件不超过 1MB"} accept=".crt,.pem,.cer" fileName={draft.ca} onFile={(name) => update("ca", name)} onError={(message) => setErrors((current) => ({ ...current, ca: message }))}/>}
           </Field></div>
           <div className="col-span-2"><Field label="备注"><textarea className="input h-20 resize-none" value={draft.note} onChange={(e) => update("note", e.target.value)} placeholder="记录用途、负责人或变更说明"/></Field></div>
         </div>
@@ -1658,7 +1833,7 @@ function AssociateNodesModal({ service, candidates, onClose, onConfirm }: { serv
               <span className={`flex items-center gap-1 text-[12px] ${node.online ? "text-emerald-600" : "text-slate-400"}`}><i className="h-1.5 w-1.5 rounded-full bg-current"/>{node.online ? "在线" : "离线"}</span>
             </label>)}
           </div>
-          <p className="help mt-3">关联后需为每个节点单独生成 CSR 并导入签发证书。</p>
+          <p className="help mt-3">关联后需为每个节点单独生成 CSR 并导入客户端证书。</p>
         </> : <div className="py-10 text-center text-[13px] text-slate-500">所有节点均已关联此 KMS</div>}
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-6 py-4"><button onClick={onClose} className="secondary-btn">取消</button><button disabled={!chosen.length} onClick={() => onConfirm(chosen)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">确认关联{chosen.length ? `（${chosen.length}）` : ""}</button></div>
