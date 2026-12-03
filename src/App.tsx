@@ -1346,7 +1346,7 @@ function BindingPanel({ node, service, binding }: { node: Node; service: KmsServ
     {cert && binding.csrPending && <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-blue-800">新 CSR 已生成（{binding.pendingAlgorithm}）。请人工提交至 CA 或 KMS 完成签发，再返回此处导入新证书；导入前当前证书仍保持正常运行。</div>}
 
     {cert ? <>
-      <DetailSection title="证书身份"><DetailRow label="Common Name (CN)" value={node.name}/><DetailRow label="SAN" value={<div className="flex flex-wrap justify-end gap-1"><span className="tag">IP: {node.ip}</span><span className="tag">DNS: {node.fqdn}</span></div>}/></DetailSection>
+      <DetailSection title="证书身份"><DetailRow label="Common Name (CN)" value={node.name}/><DetailRow label="SAN" value={<div className="flex flex-wrap justify-end gap-1"><span className="tag">{node.ip}</span><span className="tag">{node.fqdn}</span></div>}/></DetailSection>
       <DetailSection title="颁发与技术参数">
         <DetailRow label="CA 名称" value={service.ca}/>
         <DetailRow label="序列号" value={<CopyValue value={cert.serial}/>}/>
@@ -1660,7 +1660,6 @@ function CsrModal({ targets, services, initialKmsId, onClose, onSubmit }: {
     <div className="modal-card w-[560px]">
       <ModalHeader title={single ? "生成并导出 CSR" : "批量生成并导出 CSR"} subtitle="创建节点客户端证书签名请求" onClose={onClose} disabled={submitting}/>
       <div className="max-h-[70vh] overflow-y-auto px-6 py-5">
-        {single && <div className="info-alert"><span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[12px] font-bold text-blue-700">i</span><p>私钥将在目标节点本地安全生成并加密存储，不会离开节点。下载的 CSR 文件请提交至您的企业 CA 或第三方 KMS 签发 SSL 证书。</p></div>}
         {regenerating && <div className="warning-alert">重新生成 CSR 将覆盖当前未绑定的临时私钥；已生效的旧证书在导入新证书前仍保持正常运行，不会中断当前加密备份任务。</div>}
         {error && <ErrorAlert message={error}/>}
         <div className="form-grid mt-5">
@@ -1677,7 +1676,7 @@ function CsrModal({ targets, services, initialKmsId, onClose, onSubmit }: {
                 <input className="input flex-1" disabled={!eligibleNode} placeholder={eligibleNode ? "请输入该节点的 CN 名称" : node.online ? "未关联此 KMS，跳过" : "节点离线，跳过"} value={cnMap[node.id] ?? ""} onChange={(e) => { setCnMap((current) => ({ ...current, [node.id]: e.target.value })); setError(""); }}/>
               </div>; })}
             </div>}
-            {single && <p className="help">部分第三方 KMS 会校验客户端证书 CN 与注册客户端标识的一致性。</p>}
+            {single && <p className="help">CN 需与 KMS 注册的客户端标识一致。</p>}
           </Field>
           <Field label="主题备用名称 SAN">
             {single ? <div className="input flex min-h-10 flex-wrap items-center gap-1.5 py-1.5">
@@ -1792,7 +1791,6 @@ function KmsFormModal({ service, services, referenceCount = 0, onClose, onSave }
     <div className="modal-card w-[620px]">
       <ModalHeader title={service ? "修改 KMS" : "新增 KMS"} subtitle={service ? service.name : "注册第三方 KMIP 密钥管理服务"} onClose={onClose}/>
       <div className="max-h-[72vh] overflow-y-auto px-6 py-5">
-        <div className="info-alert mb-5"><span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[12px] font-bold text-blue-700">i</span><p>控制台仅保存 KMS 配置，不直接连接 KMS。节点关联后，访问地址与 CA 根证书会下发至节点，由节点直接与 KMS 建立 KMIP 连接，并为每个节点独立管理客户端证书。</p></div>
         {locked && <div role="alert" className="mb-5 flex items-start gap-2 rounded-lg border border-amber-100 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-700"><span className="mt-0.5 shrink-0"><Icon name="alert" size={13}/></span>该 KMS 已被 {referenceCount} 个节点关联，访问地址、访问端口与 CA 根证书已下发至节点，不允许修改。如需变更，请先解除所有节点关联。</div>}
         <div className="grid grid-cols-2 gap-4">
           <div className="col-span-2"><Field label="KMS 名称" required error={errors.name}><input className="input" value={draft.name} onChange={(e) => update("name", e.target.value)} placeholder="例如：生产环境 Vault KMS"/></Field></div>
@@ -1833,7 +1831,6 @@ function AssociateNodesModal({ service, candidates, onClose, onConfirm }: { serv
               <span className={`flex items-center gap-1 text-[12px] ${node.online ? "text-emerald-600" : "text-slate-400"}`}><i className="h-1.5 w-1.5 rounded-full bg-current"/>{node.online ? "在线" : "离线"}</span>
             </label>)}
           </div>
-          <p className="help mt-3">关联后需为每个节点单独生成 CSR 并导入客户端证书。</p>
         </> : <div className="py-10 text-center text-[13px] text-slate-500">所有节点均已关联此 KMS</div>}
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-6 py-4"><button onClick={onClose} className="secondary-btn">取消</button><button disabled={!chosen.length} onClick={() => onConfirm(chosen)} className="primary-btn disabled:cursor-not-allowed disabled:bg-slate-300">确认关联{chosen.length ? `（${chosen.length}）` : ""}</button></div>
